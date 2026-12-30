@@ -1,0 +1,491 @@
+# 把「一捲」打包成 iPhone 可以安裝的 Yijuan.ipa。
+# 用 GitHub 免費的 Mac 執行，檔案會放在右邊的 Releases。換新的 index.html 會自動重做。
+name: 打包 iPhone App
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [index.html, .github/workflows/ipa.yml]
+permissions:
+  contents: write
+concurrency:
+  group: ipa
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: 檢查網頁版本
+        run: |
+          if ! grep -q "messageHandlers?.yijuan" index.html; then
+            echo "::error::index.html 還是舊版。先上傳新的 index.html 再執行一次。"
+            exit 1
+          fi
+          mkdir -p app/Yijuan.xcodeproj/xcshareddata/xcschemes app/Yijuan/Assets.xcassets/AppIcon.appiconset app/Yijuan/Assets.xcassets/Launch.colorset
+          cp index.html app/Yijuan/index.html
+          sips -z 1024 1024 icon-512.png --out app/Yijuan/Assets.xcassets/AppIcon.appiconset/icon.png
+      - name: 寫入 App 程式
+        run: |
+          cat > app/Yijuan/main.m <<'EOF_FILE'
+          //  一捲：把相機網頁包成 iPhone App。
+          //  相機權限只由 iPhone 問一次，之後打開直接拍；照片直接存進「照片」。
+          #import <UIKit/UIKit.h>
+          #import <WebKit/WebKit.h>
+          #import <Photos/Photos.h>
+
+          static NSString *const kScheme = @"yijuan";
+          static NSString *const kHome = @"yijuan://localhost/index.html";
+
+          @interface CameraViewController : UIViewController <WKUIDelegate, WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandlerWithReply>
+          @property (nonatomic, strong) WKWebView *web;
+          @property (nonatomic, strong) UIImpactFeedbackGenerator *haptic;
+          @end
+
+          @implementation CameraViewController
+
+          - (void)viewDidLoad {
+              [super viewDidLoad];
+              self.view.backgroundColor = UIColor.blackColor;
+              self.haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+
+              WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+              config.allowsInlineMediaPlayback = YES;
+              config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+              [config setURLSchemeHandler:self forURLScheme:kScheme];
+              [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"yijuan"];
+
+              WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
+              web.UIDelegate = self;
+              web.navigationDelegate = self;
+              web.opaque = NO;
+              web.backgroundColor = UIColor.blackColor;
+              web.scrollView.backgroundColor = UIColor.blackColor;
+              web.scrollView.bounces = NO;
+              web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+              web.translatesAutoresizingMaskIntoConstraints = NO;
+              [self.view addSubview:web];
+              UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+              [NSLayoutConstraint activateConstraints:@[
+                  [web.topAnchor constraintEqualToAnchor:safe.topAnchor],
+                  [web.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+                  [web.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+                  [web.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+              ]];
+              self.web = web;
+              [self loadHome];
+          }
+
+          - (void)loadHome {
+              [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:kHome]]];
+          }
+
+          - (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
+
+          #pragma mark - 相機權限
+
+          // 只有 App 自己的畫面可以用相機，而且不再重複詢問。麥克風一律不給。
+          - (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler {
+              BOOL mine = [origin.protocol isEqualToString:kScheme] && [origin.host isEqualToString:@"localhost"];
+              decisionHandler(mine && type == WKMediaCaptureTypeCamera ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
+          }
+
+          #pragma mark - 網頁檔案
+
+          // 網頁放在 App 裡面，沒有網路也能打開。
+          - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+              NSURL *url = task.request.URL;
+              NSData *data = nil;
+              if ([url.path isEqualToString:@"/"] || [url.path isEqualToString:@"/index.html"]) {
+                  NSURL *file = [NSBundle.mainBundle URLForResource:@"index" withExtension:@"html"];
+                  if (file) data = [NSData dataWithContentsOfURL:file];
+              }
+              NSDictionary<NSString *, NSString *> *headers = @{ @"Content-Type": @"text/html; charset=utf-8", @"Cache-Control": @"no-store" };
+              NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:(data ? 200 : 404) HTTPVersion:@"HTTP/1.1" headerFields:headers];
+              [task didReceiveResponse:response];
+              [task didReceiveData:(data ?: [NSData data])];
+              [task didFinish];
+          }
+
+          - (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {}
+
+          // 外面的連結用 Safari 開，不要蓋掉相機。
+          - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+              NSURL *url = action.request.URL;
+              BOOL web = [url.scheme isEqualToString:@"https"] || [url.scheme isEqualToString:@"http"];
+              if (web && (action.targetFrame == nil || action.targetFrame.isMainFrame)) {
+                  [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+                  decisionHandler(WKNavigationActionPolicyCancel);
+                  return;
+              }
+              decisionHandler(WKNavigationActionPolicyAllow);
+          }
+
+          // iPhone 記憶體不足把網頁關掉時，自動重開。
+          - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView { [self loadHome]; }
+
+          #pragma mark - 存照片和震動
+
+          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message replyHandler:(void (^)(id _Nullable reply, NSString *_Nullable errorMessage))replyHandler {
+              NSDictionary *body = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
+              NSString *type = body[@"type"];
+              if (!message.frameInfo.isMainFrame || ![type isKindOfClass:NSString.class]) { replyHandler(@"fail", nil); return; }
+              if ([type isEqualToString:@"tap"]) { [self.haptic impactOccurred]; replyHandler(@"ok", nil); return; }
+
+              NSString *text = body[@"data"];
+              NSData *photo = [type isEqualToString:@"save"] && [text isKindOfClass:NSString.class] ? [[NSData alloc] initWithBase64EncodedString:text options:0] : nil;
+              if (photo.length == 0) { replyHandler(@"fail", nil); return; }
+
+              void (^reply)(NSString *) = ^(NSString *result) {
+                  dispatch_async(dispatch_get_main_queue(), ^{ replyHandler(result, nil); });
+              };
+              [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
+                  if (status != PHAuthorizationStatusAuthorized && status != PHAuthorizationStatusLimited) { reply(@"denied"); return; }
+                  [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+                      [[PHAssetCreationRequest creationRequestForAsset] addResourceWithType:PHAssetResourceTypePhoto data:photo options:nil];
+                  } completionHandler:^(BOOL success, NSError *_Nullable error) {
+                      reply(success ? @"ok" : @"fail");
+                  }];
+              }];
+          }
+
+          @end
+
+          #pragma mark - 啟動
+
+          @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
+          @property (nonatomic, strong) UIWindow *window;
+          @end
+
+          @implementation SceneDelegate
+          - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+              if (![scene isKindOfClass:UIWindowScene.class]) return;
+              self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+              self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+              self.window.rootViewController = [[CameraViewController alloc] init];
+              [self.window makeKeyAndVisible];
+          }
+          @end
+
+          @interface AppDelegate : UIResponder <UIApplicationDelegate>
+          @end
+
+          @implementation AppDelegate
+          @end
+
+          int main(int argc, char *argv[]) {
+              @autoreleasepool {
+                  return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class));
+              }
+          }
+          EOF_FILE
+      - name: 寫入設定
+        run: |
+          cat > app/Yijuan/Info.plist <<'EOF_FILE'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>CFBundleDevelopmentRegion</key><string>zh-Hant</string>
+          	<key>CFBundleDisplayName</key><string>一捲</string>
+          	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+          	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+          	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+          	<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+          	<key>CFBundlePackageType</key><string>APPL</string>
+          	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+          	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+          	<key>ITSAppUsesNonExemptEncryption</key><false/>
+          	<key>LSRequiresIPhoneOS</key><true/>
+          	<key>NSCameraUsageDescription</key><string>用來拍照，照片只在你的手機上處理。</string>
+          	<key>NSPhotoLibraryAddUsageDescription</key><string>把拍好的照片存進「照片」。</string>
+          	<key>UIApplicationSceneManifest</key>
+          	<dict>
+          		<key>UIApplicationSupportsMultipleScenes</key><false/>
+          		<key>UISceneConfigurations</key>
+          		<dict>
+          			<key>UIWindowSceneSessionRoleApplication</key>
+          			<array>
+          				<dict>
+          					<key>UISceneConfigurationName</key><string>Default</string>
+          					<key>UISceneDelegateClassName</key><string>SceneDelegate</string>
+          				</dict>
+          			</array>
+          		</dict>
+          	</dict>
+          	<key>UILaunchScreen</key><dict><key>UIColorName</key><string>Launch</string></dict>
+          	<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+          </dict>
+          </plist>
+          EOF_FILE
+          cat > app/Yijuan/Assets.xcassets/Contents.json <<'EOF_FILE'
+          {"info":{"author":"xcode","version":1}}
+          EOF_FILE
+          cat > app/Yijuan/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF_FILE'
+          {"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+          EOF_FILE
+          cat > app/Yijuan/Assets.xcassets/Launch.colorset/Contents.json <<'EOF_FILE'
+          {"colors":[{"idiom":"universal","color":{"color-space":"srgb","components":{"red":"0.000","green":"0.000","blue":"0.000","alpha":"1.000"}}}],"info":{"author":"xcode","version":1}}
+          EOF_FILE
+          cat > app/Yijuan.xcodeproj/xcshareddata/xcschemes/Yijuan.xcscheme <<'EOF_FILE'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Scheme LastUpgradeVersion="1500" version="1.7">
+             <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES"><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="E10000000000000000000001" BuildableName="Yijuan.app" BlueprintName="Yijuan" ReferencedContainer="container:Yijuan.xcodeproj"></BuildableReference></BuildActionEntry></BuildActionEntries></BuildAction>
+             <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" allowLocationSimulation="YES"><BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="E10000000000000000000001" BuildableName="Yijuan.app" BlueprintName="Yijuan" ReferencedContainer="container:Yijuan.xcodeproj"></BuildableReference></BuildableProductRunnable></LaunchAction>
+             <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"></ArchiveAction>
+          </Scheme>
+          EOF_FILE
+      - name: 寫入專案
+        run: |
+          cat > app/Yijuan.xcodeproj/project.pbxproj <<'EOF_FILE'
+          // !$*UTF8*$!
+          {
+          	archiveVersion = 1;
+          	classes = {
+          	};
+          	objectVersion = 56;
+          	objects = {
+
+          /* Begin PBXBuildFile section */
+          		A10000000000000000000001 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* main.m */; };
+          		A10000000000000000000002 /* index.html in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* index.html */; };
+          		A10000000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* Assets.xcassets */; };
+          /* End PBXBuildFile section */
+
+          /* Begin PBXFileReference section */
+          		B10000000000000000000001 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+          		B10000000000000000000002 /* index.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = index.html; sourceTree = "<group>"; };
+          		B10000000000000000000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+          		B10000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+          		B10000000000000000000005 /* Yijuan.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Yijuan.app; sourceTree = BUILT_PRODUCTS_DIR; };
+          /* End PBXFileReference section */
+
+          /* Begin PBXFrameworksBuildPhase section */
+          		C10000000000000000000001 /* Frameworks */ = {
+          			isa = PBXFrameworksBuildPhase;
+          			buildActionMask = 2147483647;
+          			files = (
+          			);
+          			runOnlyForDeploymentPostprocessing = 0;
+          		};
+          /* End PBXFrameworksBuildPhase section */
+
+          /* Begin PBXGroup section */
+          		D10000000000000000000001 = {
+          			isa = PBXGroup;
+          			children = (
+          				D10000000000000000000002 /* Yijuan */,
+          				D10000000000000000000003 /* Products */,
+          			);
+          			sourceTree = "<group>";
+          		};
+          		D10000000000000000000002 /* Yijuan */ = {
+          			isa = PBXGroup;
+          			children = (
+          				B10000000000000000000001 /* main.m */,
+          				B10000000000000000000002 /* index.html */,
+          				B10000000000000000000003 /* Assets.xcassets */,
+          				B10000000000000000000004 /* Info.plist */,
+          			);
+          			path = Yijuan;
+          			sourceTree = "<group>";
+          		};
+          		D10000000000000000000003 /* Products */ = {
+          			isa = PBXGroup;
+          			children = (
+          				B10000000000000000000005 /* Yijuan.app */,
+          			);
+          			name = Products;
+          			sourceTree = "<group>";
+          		};
+          /* End PBXGroup section */
+
+          /* Begin PBXNativeTarget section */
+          		E10000000000000000000001 /* Yijuan */ = {
+          			isa = PBXNativeTarget;
+          			buildConfigurationList = F10000000000000000000002 /* Build configuration list for PBXNativeTarget "Yijuan" */;
+          			buildPhases = (
+          				C10000000000000000000002 /* Sources */,
+          				C10000000000000000000001 /* Frameworks */,
+          				C10000000000000000000003 /* Resources */,
+          			);
+          			buildRules = (
+          			);
+          			dependencies = (
+          			);
+          			name = Yijuan;
+          			productName = Yijuan;
+          			productReference = B10000000000000000000005 /* Yijuan.app */;
+          			productType = "com.apple.product-type.application";
+          		};
+          /* End PBXNativeTarget section */
+
+          /* Begin PBXProject section */
+          		E10000000000000000000002 /* Project object */ = {
+          			isa = PBXProject;
+          			attributes = {
+          				BuildIndependentTargetsInParallel = 1;
+          				LastUpgradeCheck = 1500;
+          				TargetAttributes = {
+          					E10000000000000000000001 = {
+          						CreatedOnToolsVersion = 15.0;
+          					};
+          				};
+          			};
+          			buildConfigurationList = F10000000000000000000001 /* Build configuration list for PBXProject "Yijuan" */;
+          			compatibilityVersion = "Xcode 14.0";
+          			developmentRegion = "zh-Hant";
+          			hasScannedForEncodings = 0;
+          			knownRegions = (
+          				"zh-Hant",
+          				en,
+          				Base,
+          			);
+          			mainGroup = D10000000000000000000001;
+          			productRefGroup = D10000000000000000000003 /* Products */;
+          			projectDirPath = "";
+          			projectRoot = "";
+          			targets = (
+          				E10000000000000000000001 /* Yijuan */,
+          			);
+          		};
+          /* End PBXProject section */
+
+          /* Begin PBXResourcesBuildPhase section */
+          		C10000000000000000000003 /* Resources */ = {
+          			isa = PBXResourcesBuildPhase;
+          			buildActionMask = 2147483647;
+          			files = (
+          				A10000000000000000000002 /* index.html in Resources */,
+          				A10000000000000000000003 /* Assets.xcassets in Resources */,
+          			);
+          			runOnlyForDeploymentPostprocessing = 0;
+          		};
+          /* End PBXResourcesBuildPhase section */
+
+          /* Begin PBXSourcesBuildPhase section */
+          		C10000000000000000000002 /* Sources */ = {
+          			isa = PBXSourcesBuildPhase;
+          			buildActionMask = 2147483647;
+          			files = (
+          				A10000000000000000000001 /* main.m in Sources */,
+          			);
+          			runOnlyForDeploymentPostprocessing = 0;
+          		};
+          /* End PBXSourcesBuildPhase section */
+
+          /* Begin XCBuildConfiguration section */
+          		F20000000000000000000001 /* Debug */ = {
+          			isa = XCBuildConfiguration;
+          			buildSettings = {
+          				ALWAYS_SEARCH_USER_PATHS = NO;
+          				CLANG_ENABLE_MODULES = YES;
+          				CLANG_ENABLE_OBJC_ARC = YES;
+          				COPY_PHASE_STRIP = NO;
+          				DEBUG_INFORMATION_FORMAT = dwarf;
+          				ENABLE_TESTABILITY = YES;
+          				GCC_OPTIMIZATION_LEVEL = 0;
+          				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+          				ONLY_ACTIVE_ARCH = YES;
+          				SDKROOT = iphoneos;
+          			};
+          			name = Debug;
+          		};
+          		F20000000000000000000002 /* Release */ = {
+          			isa = XCBuildConfiguration;
+          			buildSettings = {
+          				ALWAYS_SEARCH_USER_PATHS = NO;
+          				CLANG_ENABLE_MODULES = YES;
+          				CLANG_ENABLE_OBJC_ARC = YES;
+          				COPY_PHASE_STRIP = NO;
+          				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+          				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+          				SDKROOT = iphoneos;
+          				VALIDATE_PRODUCT = YES;
+          			};
+          			name = Release;
+          		};
+          		F20000000000000000000003 /* Debug */ = {
+          			isa = XCBuildConfiguration;
+          			buildSettings = {
+          				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+          				CODE_SIGN_STYLE = Automatic;
+          				CURRENT_PROJECT_VERSION = 1;
+          				GENERATE_INFOPLIST_FILE = NO;
+          				INFOPLIST_FILE = Yijuan/Info.plist;
+          				LD_RUNPATH_SEARCH_PATHS = (
+          					"$(inherited)",
+          					"@executable_path/Frameworks",
+          				);
+          				MARKETING_VERSION = 1.0;
+          				PRODUCT_BUNDLE_IDENTIFIER = com.meejam1024.yijuan;
+          				PRODUCT_NAME = "$(TARGET_NAME)";
+          				TARGETED_DEVICE_FAMILY = 1;
+          			};
+          			name = Debug;
+          		};
+          		F20000000000000000000004 /* Release */ = {
+          			isa = XCBuildConfiguration;
+          			buildSettings = {
+          				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+          				CODE_SIGN_STYLE = Automatic;
+          				CURRENT_PROJECT_VERSION = 1;
+          				GENERATE_INFOPLIST_FILE = NO;
+          				INFOPLIST_FILE = Yijuan/Info.plist;
+          				LD_RUNPATH_SEARCH_PATHS = (
+          					"$(inherited)",
+          					"@executable_path/Frameworks",
+          				);
+          				MARKETING_VERSION = 1.0;
+          				PRODUCT_BUNDLE_IDENTIFIER = com.meejam1024.yijuan;
+          				PRODUCT_NAME = "$(TARGET_NAME)";
+          				TARGETED_DEVICE_FAMILY = 1;
+          			};
+          			name = Release;
+          		};
+          /* End XCBuildConfiguration section */
+
+          /* Begin XCConfigurationList section */
+          		F10000000000000000000001 /* Build configuration list for PBXProject "Yijuan" */ = {
+          			isa = XCConfigurationList;
+          			buildConfigurations = (
+          				F20000000000000000000001 /* Debug */,
+          				F20000000000000000000002 /* Release */,
+          			);
+          			defaultConfigurationIsVisible = 0;
+          			defaultConfigurationName = Release;
+          		};
+          		F10000000000000000000002 /* Build configuration list for PBXNativeTarget "Yijuan" */ = {
+          			isa = XCConfigurationList;
+          			buildConfigurations = (
+          				F20000000000000000000003 /* Debug */,
+          				F20000000000000000000004 /* Release */,
+          			);
+          			defaultConfigurationIsVisible = 0;
+          			defaultConfigurationName = Release;
+          		};
+          /* End XCConfigurationList section */
+          	};
+          	rootObject = E10000000000000000000002 /* Project object */;
+          }
+          EOF_FILE
+      - name: 編譯
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project app/Yijuan.xcodeproj -scheme Yijuan -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Yijuan.app Payload/
+          test -f Payload/Yijuan.app/Yijuan && test -f Payload/Yijuan.app/index.html
+          zip -qry Yijuan.ipa Payload
+          ls -lh Yijuan.ipa
+      - name: 放到 Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view app >/dev/null 2>&1 || gh release create app --title "一捲 iPhone App" --notes "用 AltStore 安裝 Yijuan.ipa。"
+          gh release upload app Yijuan.ipa --clobber
