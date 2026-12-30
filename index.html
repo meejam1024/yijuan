@@ -721,7 +721,7 @@ on('reset','click',()=>{if(tab==='face')S.adj._p={};else if(tab==='loc')delete s
 on('again','click',()=>{S.seed=1+(Math.random()*90|0);if(!get('leak'))(S.adj[S.film]??={}).leak=60;knobs();settle()});
 on('stamp','click',()=>{S.stamp=!S.stamp;keep();ui();refresh()});
 on('day','change',e=>{day=e.target.value||iso(new Date());if(shots[cur])shots[cur].day=day;refresh()});
-on('cap','input',async e=>{S.cap=e.target.value;keep();try{await document.fonts.load('40px Iansui',S.cap||'字')}catch{}refresh()});
+on('cap','input',async e=>{S.cap=e.target.value;keep();await soon(document.fonts.load('40px Iansui',S.cap||'字'));refresh()});
 /* 預覽縮放：只改看的大小，不動照片本身。手指動的時候先放大畫面，放開後再重畫成清楚的 */
 function zoomer(host,el,after){const Z={z:1,x:0,y:0,apply(){const b=host.getBoundingClientRect(),c=(v,m)=>Math.min(0,Math.max(m*(1-Z.z),v));Z.x=c(Z.x,b.width);Z.y=c(Z.y,b.height);el.style.transform=Z.z===1?'':`translate(${Z.x}px,${Z.y}px) scale(${Z.z})`;after?.()},
  at(cx,cy,k){const b=host.getBoundingClientRect(),x=cx-b.left,y=cy-b.top,n=Math.max(1,Math.min(8,Z.z*k));Z.x=x-(x-Z.x)*n/Z.z;Z.y=y-(y-Z.y)*n/Z.z;Z.z=n;Z.apply()},
@@ -818,7 +818,7 @@ addEventListener('paste',e=>{if(e.clipboardData?.files.length)add(e.clipboardDat
 
 /* ---------- 鏡頭 ----------
  HOST：在 Claude 裡開。獨立版(自己的網址)一打開就接鏡頭。Claude App 會擋鏡頭，這時快門改叫手機內建相機。 */
-const HOST=!!window.claude,APP=window.webkit?.messageHandlers?.yijuan||null,IOS=/iP(hone|ad|od)/.test(navigator.userAgent),SITE='https://yijuan.onrender.com/';
+const HOST=!!window.claude,APP=window.webkit?.messageHandlers?.yijuan||null,IOS=/iP(hone|ad|od)/.test(navigator.userAgent),SITE='https://yijuan.onrender.com/',PHONE=IOS||/Android/i.test(navigator.userAgent)||/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1;
 /* 裝成 iPhone App 時：直接存進「照片」，快門有震動 */
 const toPhotos=async b=>{const d=await new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result);f.onerror=no;f.readAsDataURL(b)});return APP.postMessage({type:'save',data:d.slice(d.indexOf(',')+1)})},DENY='沒有存。到 iPhone 的「設定」找「一捲」，允許加入照片';
 if(APP&&!navigator.vibrate)try{navigator.vibrate=()=>{APP.postMessage({type:'tap'});return true}}catch{}
@@ -848,12 +848,14 @@ const camFail=()=>say(HOST?'這裡接不到鏡頭。按快門會開手機內建�
 on('flip','click',()=>{if(!stream)return;facing=facing==='user'?'environment':'user';zoom=1;dev=null;lensK='1';swap()});
 $('lens').addEventListener('click',e=>{const k=e.target.closest('button')?.dataset.k;if(!k||busy)return;const d=k==='.5'?wide:k==='T'?tele:null;lensK=k;zoom=d?1:+k;if(d!==dev){dev=d;swap()}else liveUI()});
 const nap=t=>new Promise(r=>setTimeout(r,t));
+/* 等字型或壓縮，但最多等一下子，網路不順也要能存 */
+const soon=(p,t=1500)=>Promise.race([Promise.resolve(p).catch(()=>{}),nap(t)]);
 /* 拍照：手機支援的話用鏡頭的完整畫質，不然取目前這格畫面 */
 async function still(){const t=stream.getVideoTracks()[0];if(window.ImageCapture&&!front())try{const b=await Promise.race([new ImageCapture(t).takePhoto(),nap(2600).then(()=>{throw 0})]),im=await createImageBitmap(b);if(im.width>=vid.videoWidth)return im}catch{}return vid}
 async function snapLive(){const b=$('blink');const lamp=fl==='on'&&!front(),scr=fl!=='off'&&front();if(lamp){await light(true);await nap(420)}if(scr){$('white').hidden=false;await nap(380)}if(!stream){$('white').hidden=true;return}
  b.classList.remove('on');void b.offsetWidth;b.classList.add('on');navigator.vibrate?.(12);const m=await still();$('white').hidden=true;if(lamp)light(false);if(!stream&&m===vid)return;
- const W=m.videoWidth||m.width,H=m.videoHeight||m.height,w=Math.round(W/zoom),h=Math.round(H/zoom),c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');if(front()){x.translate(w,0);x.scale(-1,1)}x.drawImage(m,(W-w)/2,(H-h)/2,w,h,0,0,w,h);m.close?.();
- const th=document.createElement('canvas'),tz=170/Math.min(w,h);th.width=w*tz;th.height=h*tz;th.getContext('2d').drawImage(c,0,0,th.width,th.height);c.toBlob(bl=>{own();shots.push({blob:bl,day:iso(new Date()),th});fresh=true;rollUI();lastUI();say(shots.length===1?'拍好了。點左下角修圖和儲存':`第 ${shots.length} 張拍好了`)},'image/jpeg',.96)}
+ const W=m.videoWidth||m.width,H=m.videoHeight||m.height,sw=W/zoom,sh=H/zoom,sk=Math.min(1,3200/Math.max(sw,sh)),w=Math.round(sw*sk),h=Math.round(sh*sk),c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');x.imageSmoothingQuality='high';if(front()){x.translate(w,0);x.scale(-1,1)}x.drawImage(m,(W-sw)/2,(H-sh)/2,sw,sh,0,0,w,h);m.close?.();
+ const th=document.createElement('canvas'),tz=170/Math.min(w,h);th.width=w*tz;th.height=h*tz;th.getContext('2d').drawImage(c,0,0,th.width,th.height);c.toBlob(bl=>{if(!bl){say('這張沒有拍成功，再拍一次');return}own();shots.push({blob:bl,day:iso(new Date()),th});fresh=true;rollUI();lastUI();say(shots.length===1?'拍好了。點左下角修圖和儲存':`第 ${shots.length} 張拍好了`)},'image/jpeg',.96)}
 let snapping=false;const fire=async()=>{if(snapping)return;snapping=true;try{await snapLive()}finally{snapping=false}};
 on('shut','click',async()=>{if(!stream){if(blocked){$('snap').click();return}if(!await start()){camFail();$('snap').click()}return}
  if(tick){clearInterval(tick);tick=0;$('count').hidden=true;$('shut').classList.remove('rec');return}if(!wait){fire();return}
@@ -861,15 +863,19 @@ on('shut','click',async()=>{if(!stream){if(blocked){$('snap').click();return}if(
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(stream){resume=true;stop();ui()}}else if(resume){resume=false;start()}});
 
 /* ---------- 沖洗、下載 ---------- */
-let dl=null,blob=null,url=null,again=false;const FILE=()=>new File([blob],`yijuan-${S.film}-${Date.now()}.jpg`,{type:'image/jpeg'});if(!HOST){$('save').hidden=false;$('save').textContent=APP?'存到照片':navigator.canShare?'存到手機':'下載'}window.claude?.use?.('downloads').then(d=>{dl=d;$('save').hidden=!d}).catch(()=>{});
-on('make','click',async()=>{if(!gl)return;if(tab==='mash'&&!stream){mashMake();return}again=!!stream;if(stream){if(demo||!shots.length){say('先按快門拍一張，再來儲存');return}if(!await open(shots.length-1))return}
- if(wants())await see();try{await document.fonts.load('40px Iansui',S.cap||'字')}catch{}
- const c=document.createElement('canvas'),long=Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),Math.max(2000,base.width,base.height));compose(c,base,{...opt(),raw:false},long);if(get('jpg')){await low.p;compose(c,base,{...opt(),raw:false},long)}
- finish(c)});
-const finish=c=>c.toBlob(b=>{if(!b){say('照片太大存不出來，換一張小一點的');return}blob=b;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('pic').src=url;$('tip').textContent='長按可以存到相簿，雙指可以放大';$('done').showModal();D.reset();dp.clear();c.width=c.height=1;loaded=null;refresh()},'image/jpeg',.95);
+let dl=null,blob=null,url=null,again=false;const FILE=()=>new File([blob],`yijuan-${S.film}-${Date.now()}.jpg`,{type:'image/jpeg'});if(!HOST){$('save').hidden=false;$('save').textContent=APP?'存到照片':PHONE&&navigator.canShare?'存到手機':'下載'}window.claude?.use?.('downloads').then(d=>{dl=d;$('save').hidden=!d}).catch(()=>{});
+/* 輸出一張 JPEG。手機記憶體不夠就縮小再試，最多三次 */
+async function jpeg(src,o,want){let err;const mx=gl.getParameter(gl.MAX_TEXTURE_SIZE);for(const L of[want,2400,1600]){if(L>want)continue;const c=document.createElement('canvas');try{if(gl.isContextLost())await nap(900);if(gl.isContextLost())throw Error('繪圖功能被手機暫停');loaded=null;const z=Math.min(L,mx);compose(c,src,o,z);if(get('jpg')){await soon(low.p,4000);compose(c,src,o,z)}if(gl.isContextLost())throw Error('記憶體不夠');
+  const b=await new Promise((ok,no)=>{const t=setTimeout(()=>no(Error('轉檔逾時')),15e3);c.toBlob(q=>{clearTimeout(t);q?ok(q):no(Error('轉檔失敗'))},'image/jpeg',.95)});return b}catch(e){console.error(e);err=e}finally{c.width=c.height=1;loaded=null}}throw err||Error('未知')}
+let making=false;
+on('make','click',async()=>{if(!gl||making)return;if(tab==='mash'&&!stream){mashMake();return}again=!!stream;if(stream){if(demo||!shots.length){say('先按快門拍一張，再來儲存');return}if(!await open(shots.length-1))return}
+ making=true;$('make').textContent='處理中';try{await nap(30);if(wants())await soon(see(),25e3);await soon(document.fonts.load('40px Iansui',S.cap||'字'));
+ show(await jpeg(base,{...opt(),raw:false},Math.max(2000,base.width,base.height)))}catch(e){console.error(e);say('沒有存成功（'+(e?.message||e)+'）。重新整理再試一次')}finally{making=false;$('make').textContent='儲存'}});
+const finish=c=>c.toBlob(b=>{if(!b){say('照片太大存不出來，換一張小一點的');return}show(b);c.width=c.height=1},'image/jpeg',.95);
+const show=b=>{blob=b;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('pic').src=url;$('tip').textContent=APP?'雙指可以放大':HOST||!PHONE?'雙指可以放大':IOS?'按「存到手機」，再選「儲存影像」。長按照片也可以':'按「存到手機」，再選相簿。長按照片也可以';$('done').showModal();D.reset();dp.clear();loaded=null;refresh()};
 on('back','click',()=>$('done').close());on('done','close',()=>{if(again){again=false;start()}});
-on('save','click',async()=>{if(APP){$('save').disabled=true;const v=await toPhotos(blob).catch(()=>'fail');$('save').disabled=false;$('tip').textContent=v==='ok'?'存到「照片」了':v==='denied'?DENY:'沒有存成功，再按一次';return}if(!HOST){const f=FILE();try{if(navigator.canShare?.({files:[f]})){await navigator.share({files:[f]});$('tip').textContent='好了';return}}catch(e){if(e.name==='AbortError')return}
-  const a=document.createElement('a');a.href=url;a.download=f.name;document.body.append(a);a.click();a.remove();$('tip').textContent='下載好了';return}
+on('save','click',async()=>{if(APP){$('save').disabled=true;const v=await toPhotos(blob).catch(()=>'fail');$('save').disabled=false;$('tip').textContent=v==='ok'?'存到「照片」了':v==='denied'?DENY:'沒有存成功，再按一次';return}if(!HOST){const f=FILE();try{if(PHONE&&navigator.canShare?.({files:[f]})){await navigator.share({files:[f]});$('tip').textContent='好了，到「照片」看看';return}}catch(e){if(e.name==='AbortError'){$('tip').textContent='還沒存。再按一次，選「儲存影像」';return}if(IOS){$('tip').textContent='分享打不開。長按照片，選「儲存到照片」';return}}
+  const a=document.createElement('a');a.href=url;a.download=f.name;document.body.append(a);a.click();a.remove();$('tip').textContent='下載好了，在「下載項目」裡';return}
  try{await dl.save({filename:`yijuan-${S.film}-${Date.now()}.jpg`,data:blob});$('tip').textContent='下載好了'}catch{$('tip').textContent='沒有下載。長按照片也可以存'}});
 
 /* ---------- 拼貼與雙重曝光 ---------- */
@@ -898,7 +904,7 @@ let dkey='',dcv=null;
 async function mash(){const me=++mt;lay=null;overlay();if(!gl||!shots.length)return;const v=$('view').getBoundingClientRect(),long=Math.round(Math.min(2200,Math.max(v.width,v.height)*Math.min(devicePixelRatio||1,3)*Math.min(Z.z,2.5)));
  try{if(M.m==='dbl'){const k=filled().join()+'|'+M.mix;if(k!==dkey){const c=await doubled();if(me!==mt)return;dcv=c;dkey=k}const go=()=>compose(out,dcv,{sw:dcv.width,sh:dcv.height,day,no:0},Math.min(long,1800));go();lay=null;if(get('jpg'))low.p?.then(()=>{if(me===mt&&tab==='mash'){go();lay=null}})}
   else{const p=[];for(const i of filled()){p.push(await piece(i,900));if(me!==mt)return}layout(out,p,long)}}catch(e){console.error(e);say('有一張打不開，換別張試試')}}
-async function mashMake(){say('處理中…');try{await document.fonts.load('40px Iansui',S.cap||'字')}catch{}mt++;const c=document.createElement('canvas');try{if(M.m==='dbl'){const d=await doubled(true),o={sw:d.width,sh:d.height,day,no:0},go=()=>compose(c,d,o,Math.max(d.width,d.height));go();if(get('jpg')){await low.p;go()}}else{const p=[],f=filled();for(const i of f)p.push(await piece(i,M.m==='four'?1500:1600,true));layout(c,p,M.m==='two'||M.m==='tb'?3000:3400)}$('toast').hidden=true;again=false;finish(c)}catch(e){console.error(e);say('沒有成功，少選幾張再試一次')}}
+async function mashMake(){say('處理中…');await soon(document.fonts.load('40px Iansui',S.cap||'字'));mt++;const c=document.createElement('canvas');try{if(M.m==='dbl'){const d=await doubled(true),o={sw:d.width,sh:d.height,day,no:0},go=()=>compose(c,d,o,Math.max(d.width,d.height));go();if(get('jpg')){await low.p;go()}}else{const p=[],f=filled();for(const i of f)p.push(await piece(i,M.m==='four'?1500:1600,true));layout(c,p,M.m==='two'||M.m==='tb'?3000:3400)}$('toast').hidden=true;again=false;finish(c)}catch(e){console.error(e);say('沒有成功，少選幾張再試一次')}}
 hit('mmode',k=>{M.m=k;dkey='';picks()});on('mixr','input',e=>{M.mix=+e.target.value;$('mixv').textContent=M.mix;quick()});
 on('mkeep','click',async()=>{const p=picks();if(p.length<2){say('再選一張來疊');return}say('疊合中…');const c=await doubled(true);c.toBlob(b=>{shots.push({blob:b,day});setMode('edit',true);open(shots.length-1).then(()=>say('疊好了，加到「照片」，可以繼續調'))},'image/jpeg',.95)});
 /* ---------- 整捲沖洗 ---------- */
@@ -907,16 +913,15 @@ function picking(v){if(!!sel===v)return;sel=v?new Set(shots.map((_,i)=>i)):null;
 function batchUI(){const b=(k,n)=>`<button data-k="${k}">${n}</button>`;$('rctx').innerHTML=sel?b('go',`儲存 ${sel.size} 張`)+b('all',sel.size===shots.length?'全不選':'全選')+b('rm','移除')+b('no','取消'):b('pick','選幾張一起存')}
 $('rctx').addEventListener('click',e=>{const k=e.target.dataset?.k;if(!k)return;if(k==='pick')picking(true);else if(k==='no')picking(false);else if(k==='all'){sel=new Set(sel.size===shots.length?[]:shots.map((_,i)=>i));rollUI()}else if(k==='rm')drop();else develop()});
 function drop(){if(!sel.size)return;if(sel.size>=shots.length){say('至少留一張');return}const c=shots[cur],n=sel.size;shots=shots.filter((_,i)=>!sel.has(i));sel=null;M.p=null;pieces.clear();dkey='';const i=shots.indexOf(c);cur=-1;open(Math.max(0,i));say(`移除了 ${n} 張`)}
-async function develop(){const ids=[...sel].sort((a,b)=>a-b);if(!ids.length){say('先選照片');return}if(stream)stop();try{await document.fonts.load('40px Iansui',S.cap||'字')}catch{}
- many.forEach(m=>URL.revokeObjectURL(m.url));many=[];const face=ids.some(i=>wants(shots[i]));let bad=0;busyRoll=true;
- for(const[n,i]of ids.entries()){say(`處理中 ${n+1} / ${ids.length}`+(face?'，人像要多等一下':''));await new Promise(r=>setTimeout(r,30));try{const s=shots[i],b=await loadBase(s,2800);if(wants(s)&&!s.ai)try{s.ai=await RT.analyse(b)}catch{}const c=document.createElement('canvas'),o={sw:b.width,sh:b.height,g:geo(s),loc:s.loc,ai:s.ai,day:s.day,no:i},L=Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),Math.max(1800,b.width,b.height));loaded=null;compose(c,b,o,L);if(get('jpg')){await low.p;compose(c,b,o,L)}
-   const bl=await new Promise(r=>c.toBlob(r,'image/jpeg',.94));c.width=c.height=1;if(i!==cur)s.ai=null;if(!bl)throw 0;many.push({blob:bl,url:URL.createObjectURL(bl),name:`yijuan-${S.film}-${i+1}-${Date.now()}.jpg`})}catch(e){console.error(e);bad++}}
- busyRoll=false;loaded=null;low={};refresh();$('toast').hidden=true;if(!many.length){say('存不出來，少選幾張再試');return}
- $('mgrid').replaceChildren(...many.map((m,i)=>{const g=new Image();g.src=m.url;g.alt=`第 ${i+1} 張`;return g}));$('mt2').textContent=`${many.length} 張好了`+(bad?`，${bad} 張失敗`:'')+'。長按單張也能存';$('msave').hidden=HOST&&!dl;$('msave').textContent=APP?'全部存到照片':!HOST&&navigator.canShare?'全部存到手機':'全部下載';$('many').showModal()}
+async function develop(){const ids=[...sel].sort((a,b)=>a-b);if(!ids.length){say('先選照片');return}if(stream)stop();await soon(document.fonts.load('40px Iansui',S.cap||'字'));
+ many.forEach(m=>URL.revokeObjectURL(m.url));many=[];let why='';const face=ids.some(i=>wants(shots[i]));let bad=0;busyRoll=true;
+ for(const[n,i]of ids.entries()){say(`處理中 ${n+1} / ${ids.length}`+(face?'，人像要多等一下':''));await new Promise(r=>setTimeout(r,30));try{const s=shots[i],b=await loadBase(s,2800);if(wants(s)&&!s.ai)try{s.ai=await soon(RT.analyse(b),25e3)}catch{}const bl=await jpeg(b,{sw:b.width,sh:b.height,g:geo(s),loc:s.loc,ai:s.ai,day:s.day,no:i},Math.max(1800,b.width,b.height));if(i!==cur)s.ai=null;if(!bl)throw 0;many.push({blob:bl,url:URL.createObjectURL(bl),name:`yijuan-${S.film}-${i+1}-${Date.now()}.jpg`})}catch(e){console.error(e);bad++;why=e?.message||''}}
+ busyRoll=false;loaded=null;low={};refresh();$('toast').hidden=true;if(!many.length){say('存不出來'+(why?`（${why}）`:'')+'。重新整理再試一次');return}
+ $('mgrid').replaceChildren(...many.map((m,i)=>{const g=new Image();g.src=m.url;g.alt=`第 ${i+1} 張`;return g}));$('mt2').textContent=`${many.length} 張好了`+(bad?`，${bad} 張失敗`:'')+'。長按單張也能存';$('msave').hidden=HOST&&!dl;$('msave').textContent=APP?'全部存到照片':!HOST&&PHONE&&navigator.canShare?'全部存到手機':'全部下載';$('many').showModal()}
 $('mmode').innerHTML=MODES.map(q=>`<button data-k="${q[0]}">${q[1]}</button>`).join('');
 on('mback','click',()=>{$('many').close();picking(false)});
 on('msave','click',async()=>{if(APP){let n=0;for(const m of many){const v=await toPhotos(m.blob).catch(()=>'fail');if(v==='denied'){$('mt2').textContent=DENY;return}if(v==='ok')n++}$('mt2').textContent=n===many.length?`${n} 張都存到「照片」了`:`存了 ${n} 張，其他的再按一次`;return}if(HOST){let n=0;for(const m of many){try{await dl.save({filename:m.name,data:m.blob});n++}catch(e){if(e?.code!=='rate_limited')break;await new Promise(r=>setTimeout(r,1500));try{await dl.save({filename:m.name,data:m.blob});n++}catch{break}}}$('mt2').textContent=n===many.length?`${n} 張都存好了`:`存了 ${n} 張。其他的可以長按存`;return}
- const fs=many.map(m=>new File([m.blob],m.name,{type:'image/jpeg'}));try{if(navigator.canShare?.({files:fs})){await navigator.share({files:fs});$('mt2').textContent='好了';return}}catch(e){if(e.name==='AbortError')return}
+ const fs=many.map(m=>new File([m.blob],m.name,{type:'image/jpeg'}));try{if(PHONE&&navigator.canShare?.({files:fs})){await navigator.share({files:fs});$('mt2').textContent='好了';return}}catch(e){if(e.name==='AbortError')return}
  for(const m of many){const a=document.createElement('a');a.href=m.url;a.download=m.name;document.body.append(a);a.click();a.remove();await new Promise(r=>setTimeout(r,250))}$('mt2').textContent='下載好了'});
 /* ---------- 匯入 Nikon 設定檔 ---------- */
 async function nikon(files){let n=0,l='';for(const f of files){try{const p=NIKON.parse(await f.arrayBuffer());if(!p)continue;const nm=(p.name||f.name.replace(/\.\w+$/,'')).slice(0,14);S.mine.unshift({id:'u'+Date.now()+n,n:nm,base:p.base,a0:p.a0,ref:'Nikon 設定檔'});n++;l=nm}catch(e){console.error(e)}}
